@@ -1,20 +1,12 @@
 /**
- * ==========================================
- * @module LorieL Web Sentinel
+ * LorieL Web Sentinel - zero-cost uptime & SSL monitor
  * @author Bora Dogan (github.com/LorieL06)
- * @description zero-cost uptime & SSL Monitor
- * ==========================================
- * 
- * --- contribution ledger (time spent) ---
- * [format: name - hours - scope]
- * 1. Bora Dogan  - 2h - Core Uptime Logic, SSL Verification & CI/CD pipeline
- * 2.
- * =========================================?
  */
 
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
+import type { TLSSocket } from 'tls';
 
 interface Site {
     name: string;
@@ -22,67 +14,81 @@ interface Site {
 }
 
 const SITES_PATH = path.resolve(process.cwd(), 'sites.json');
+const TIMEOUT_MS = 10_000;
+const SSL_MIN_DAYS = Number.parseInt(process.env.SSL_MIN_DAYS ?? '14', 10);
 
-function checkSite(site: Site): Promise<void> {
+function loadSites(): Site[] {
+    if (!fs.existsSync(SITES_PATH)) {
+        throw new Error('sites.json not found.');
+    }
+    const data: unknown = JSON.parse(fs.readFileSync(SITES_PATH, 'utf-8'));
+    if (!Array.isArray(data)) throw new Error('sites.json must be an array.');
+    return data.map((item, i) => {
+        const { name, url } = item as Partial<Site>;
+        if (typeof name !== 'string' || typeof url !== 'string' || !url.startsWith('https://')) {
+            throw new Error(`sites.json entry ${i} needs a name and an https:// url.`);
+        }
+        return { name, url };
+    });
+}
+
+function checkSite(site: Site): Promise<string> {
     return new Promise((resolve, reject) => {
-        const req = https.request(site.url, (res) => {
-            const cert = (res.socket as any).getPeerCertificate?.();
-            
-            let sslDaysLeft = 'N/A';
+        const req = https.request(site.url, { method: 'GET' }, (res) => {
+            const cert = (res.socket as TLSSocket).getPeerCertificate?.();
+            res.resume();
+
+            let sslDaysLeft: number | null = null;
             if (cert && cert.valid_to) {
-                const validTo = new Date(cert.valid_to);
-                const daysLeft = Math.round((validTo.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-                sslDaysLeft = daysLeft.toString();
+                sslDaysLeft = Math.floor((new Date(cert.valid_to).getTime() - Date.now()) / 86_400_000);
             }
 
-            if (res.statusCode && res.statusCode >= 200 && res.statusCode < 400) {
-                console.log(`[LorieL Sentinel] ALIVE: ${site.name} ✔ | Status: ${res.statusCode} | SSL: ${sslDaysLeft} days left`);
-                resolve();
-            } else {
-                reject(new Error(`[LorieL Sentinel] 🚨 DOWN: ${site.name} returned status ${res.statusCode}`));
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 400) {
+                return reject(new Error(`DOWN: ${site.name} returned status ${status}`));
             }
+            if (sslDaysLeft !== null && sslDaysLeft < SSL_MIN_DAYS) {
+                return reject(new Error(`SSL: ${site.name} certificate expires in ${sslDaysLeft} days`));
+            }
+            resolve(`ALIVE: ${site.name} | Status: ${status} | SSL: ${sslDaysLeft ?? 'N/A'} days left`);
         });
 
-        req.on('error', (e) => {
-            reject(new Error(`[LorieL Sentinel] 🚨 DOWN: ${site.name} | Error: ${e.message}`));
+        req.on('error', (e) => reject(new Error(`DOWN: ${site.name} | Error: ${e.message}`)));
+        req.setTimeout(TIMEOUT_MS, () => {
+            req.destroy(new Error(`timed out after ${TIMEOUT_MS / 1000}s`));
         });
-
-        req.setTimeout(10000, () => {
-            req.destroy();
-            reject(new Error(`[LorieL Sentinel] 🚨 TIMEOUT: ${site.name} took too long to respond.`));
-        });
-
         req.end();
     });
 }
 
-async function runSentinel() {
+async function runSentinel(): Promise<void> {
     console.log('--- LorieL Web Sentinel Starting ---');
-    
-    if (!fs.existsSync(SITES_PATH)) {
-        console.error('Error: sites.json not found.');
+
+    let sites: Site[];
+    try {
+        sites = loadSites();
+    } catch (error) {
+        console.error(`Error: ${(error as Error).message}`);
         process.exit(1);
     }
 
-    const sites: Site[] = JSON.parse(fs.readFileSync(SITES_PATH, 'utf-8'));
+    const results = await Promise.allSettled(sites.map(checkSite));
     let hasErrors = false;
 
-    for (const site of sites) {
-        try {
-            await checkSite(site);
-        } catch (error: any) {
-            console.error(error.message);
+    for (const result of results) {
+        if (result.status === 'fulfilled') {
+            console.log(`[LorieL Sentinel] ${result.value} ✔`);
+        } else {
+            console.error(`[LorieL Sentinel] 🚨 ${(result.reason as Error).message}`);
             hasErrors = true;
         }
     }
 
     if (hasErrors) {
         console.error('\nLorieL Web Sentinel detected issues. ❌ Failing the pipeline to trigger alerts.');
-        process.exit(1); // bu komut Githubın sana uyarı maili atmasını sağlar
-    } else {
-        console.log('\nAll systems operational. ✅ LorieL Sentinel going to sleep.');
-        process.exit(0);
+        process.exit(1);
     }
+    console.log('\nAll systems operational. ✅ LorieL Sentinel going to sleep.');
 }
 
 runSentinel();

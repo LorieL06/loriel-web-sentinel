@@ -15,3 +15,5 @@ Müşteri projelerinin (veya kendi sitelerinizin) çöküp çökmediğini ve SSL
 - **No External Database:** Uses a local `sites.json` file to manage targets.
 - **No Server Costs:** Runs on a scheduled GitHub Actions cron job.
 - **Zero Dependencies:** Core logic built entirely with the native Node.js `https` module to eliminate supply chain attack risks.
+- **SSL Expiry Alerts:** The run fails when a certificate has fewer than `SSL_MIN_DAYS` days left (default 14).
+- **Parallel Checks:** All sites are checked at the same time with a 10 second timeout each.
