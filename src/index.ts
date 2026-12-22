@@ -1,8 +1,3 @@
-/**
- * LorieL Web Sentinel - zero-cost uptime & SSL monitor
- * @author Bora Dogan (github.com/LorieL06)
- */
-
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
